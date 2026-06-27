@@ -1,0 +1,29 @@
+environment = "dev"
+
+region = "us-west-2"
+
+vpc_cidr = "10.0.0.0/16"
+
+public_subnet_cidrs = ["10.0.1.0/24", "10.0.2.0/24"]
+
+private_subnet_cidrs = ["10.0.3.0/24", "10.0.4.0/24"]
+
+db_username = "admin"
+
+db_password = "your_secure_password"
+
+db_name = "mydatabase"
+
+redis_node_type = "cache.t3.micro"
+
+ecs_cluster_name = "my-ecs-cluster"
+
+ecs_service_name = "my-ecs-service"
+
+ecr_repository_name = "my-ecr-repo"
+
+s3_bucket_name = "my-s3-bucket-${var.environment}"
+
+alb_name = "my-alb"
+
+secrets_manager_secret_name = "my-secret"

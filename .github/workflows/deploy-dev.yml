@@ -1,0 +1,109 @@
+name: Deploy to dev
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - 'frontend/**'
+      - 'backend/**'
+      - 'frontend/infra/**'
+      - 'infra/**'
+
+concurrency:
+  group: deploy-dev
+  cancel-in-progress: true
+
+env:
+  TF_WORKING_DIR: frontend/infra/envs/dev
+
+jobs:
+  build-and-push:
+    name: Build & Push Images
+    runs-on: ubuntu-latest
+    outputs:
+      frontend_image: ${{ steps.set-outputs.outputs.frontend_image }}
+      backend_image: ${{ steps.set-outputs.outputs.backend_image }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v2
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        uses: aws-actions/amazon-ecr-login@v1
+
+      - name: Set up QEMU and Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build & push frontend image
+        id: push-frontend
+        uses: docker/build-push-action@v4
+        with:
+          context: frontend
+          file: frontend/Dockerfile
+          push: true
+          tags: ${{ secrets.ECR_FRONTEND_REPO }}:${{ github.sha }},${{ secrets.ECR_FRONTEND_REPO }}:latest
+
+      - name: Build & push backend image
+        id: push-backend
+        uses: docker/build-push-action@v4
+        with:
+          context: backend
+          file: backend/Dockerfile
+          push: true
+          tags: ${{ secrets.ECR_BACKEND_REPO }}:${{ github.sha }},${{ secrets.ECR_BACKEND_REPO }}:latest
+
+      - name: Set job outputs
+        id: set-outputs
+        run: |
+          echo "frontend_image=${{ secrets.ECR_FRONTEND_REPO }}:${{ github.sha }}" >> $GITHUB_OUTPUT
+          echo "backend_image=${{ secrets.ECR_BACKEND_REPO }}:${{ github.sha }}" >> $GITHUB_OUTPUT
+
+  terraform-deploy:
+    name: Terraform Plan & Apply (dev)
+    needs: build-and-push
+    runs-on: ubuntu-latest
+    environment: dev
+    defaults:
+      run:
+        working-directory: ${{ env.TF_WORKING_DIR }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v2
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v2
+        with:
+          terraform_version: '1.5.0'
+
+      - name: Terraform init (with backend)
+        run: terraform init -input=false \
+          -backend-config="bucket=${{ secrets.TFSTATE_S3_BUCKET }}" \
+          -backend-config="key=${{ secrets.TFSTATE_KEY }}" \
+          -backend-config="region=${{ secrets.AWS_REGION }}" \
+          -backend-config="dynamodb_table=${{ secrets.TF_DYNAMODB_TABLE }}"
+
+      - name: Terraform plan
+        run: |
+          terraform plan -input=false -no-color \
+            -var="frontend_image=${{ needs.build-and-push.outputs.frontend_image }}" \
+            -var="backend_image=${{ needs.build-and-push.outputs.backend_image }}" \
+            -out=tfplan
+
+      - name: Terraform apply
+        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+        run: terraform apply -input=false -auto-approve tfplan
